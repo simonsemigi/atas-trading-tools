@@ -1,6 +1,6 @@
 # Backtest Controlling
 
-> Case study – problem, alternatives, decisions and lessons: [CASE_STUDY.md](CASE_STUDY.md)
+> Case study – problem, alternatives, decisions and lessons: [CASE_STUDY.md](CASE_STUDY.md) · [PDF](../docs/CaseStudy_backtest_controlling.pdf)
 
 **One hotkey saves the whole market moment – screenshots plus the data behind every chart – for later review.**
 

@@ -1,6 +1,6 @@
 # Zone Order Entry
 
-> Case study – problem, alternatives, decisions and lessons: [CASE_STUDY.md](CASE_STUDY.md)
+> Case study – problem, alternatives, decisions and lessons: [CASE_STUDY.md](CASE_STUDY.md) · [PDF](../docs/CaseStudy_zone_order_entry.pdf)
 
 **Draw a zone on the chart, get a risk-sized order in MetaTrader 5 in one click.**
 
