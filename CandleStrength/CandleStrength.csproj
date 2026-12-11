@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><AssemblyName>CandleStrength</AssemblyName></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="CandleStrength.cs" />
+    <Compile Include="StrengthEngine.cs" />
+    <Compile Include="CandleStrengthCumulative.cs" />
+    <Compile Include="CandleStrengthSplit.cs" />
+  </ItemGroup>
+</Project>

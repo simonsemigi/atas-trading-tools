@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><AssemblyName>BacktestControlling</AssemblyName></PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.ComponentModel.DataAnnotations" />
+    <Compile Include="BacktestControlling.cs" />
+  </ItemGroup>
+</Project>

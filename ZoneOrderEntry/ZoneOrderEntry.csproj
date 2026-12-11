@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><AssemblyName>ZoneOrderEntry</AssemblyName></PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.ComponentModel.DataAnnotations" />
+    <Compile Include="ZoneOrderEntry.cs" />
+    <Reference Include="Avalonia.Base"><HintPath>$(AtasXSdk)/Avalonia.Base.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

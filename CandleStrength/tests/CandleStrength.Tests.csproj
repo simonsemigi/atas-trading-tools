@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Tests of the calculation (StrengthEngine.cs) without ATAS. Run: dotnet run -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>true</IsTestProject>
+    <EnableDynamicLoading>false</EnableDynamicLoading>
+    <RootNamespace>AtasTradingTools.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="../StrengthEngine.cs" Link="StrengthEngine.cs" />
+  </ItemGroup>
+</Project>

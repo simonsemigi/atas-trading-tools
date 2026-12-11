@@ -1,0 +1,28 @@
+<Project>
+  <!-- Shared build settings for ATAS X indicators.
+       The ATAS X SDK is not redistributed here: the projects reference the DLLs of your own ATAS X install.
+       Default path is the Windows install; override with  dotnet build -p:AtasXSdk="<path>"
+       (macOS: /Applications/ATAS X.app/Contents/MonoBundle). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>AtasTradingTools</RootNamespace>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DefineConstants>$(DefineConstants);ATASX</DefineConstants>
+    <AtasXSdk Condition="'$(AtasXSdk)' == ''">C:\Program Files\ATAS X</AtasXSdk>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IsTestProject)' != 'true'">
+    <Reference Include="ATAS.Indicators"><HintPath>$(AtasXSdk)/ATAS.Indicators.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="ATAS.Types"><HintPath>$(AtasXSdk)/ATAS.Types.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OFT.Core"><HintPath>$(AtasXSdk)/OFT.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OFT.Rendering"><HintPath>$(AtasXSdk)/OFT.Rendering.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OFT.Attributes"><HintPath>$(AtasXSdk)/OFT.Attributes.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Drawing.Common"><HintPath>$(AtasXSdk)/System.Drawing.Common.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Utils.Common"><HintPath>$(AtasXSdk)/Utils.Common.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>
