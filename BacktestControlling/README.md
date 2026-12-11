@@ -1,5 +1,7 @@
 # Backtest Controlling
 
+> Case study – problem, alternatives, decisions and lessons: [CASE_STUDY.md](CASE_STUDY.md)
+
 **One hotkey saves the whole market moment – screenshots plus the data behind every chart – for later review.**
 
 ## Problem

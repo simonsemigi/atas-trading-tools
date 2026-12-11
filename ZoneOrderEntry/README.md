@@ -1,5 +1,7 @@
 # Zone Order Entry
 
+> Case study – problem, alternatives, decisions and lessons: [CASE_STUDY.md](CASE_STUDY.md)
+
 **Draw a zone on the chart, get a risk-sized order in MetaTrader 5 in one click.**
 
 ## Problem

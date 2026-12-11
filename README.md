@@ -10,7 +10,8 @@ did not have what I needed as a trader. I use all three every day with real mone
 | [**Candle Strength**](CandleStrength/) | A candle's colour says where it closed, not who was pushing price and who was absorbed. | daily use, unit-tested |
 
 Each folder has an English README (problem → solution → how it works) and the original Czech
-documentation (`README.cs.md`). Code comments are in Czech.
+documentation (`README.cs.md`). Zone Order Entry and Backtest Controlling also have a one-page
+`CASE_STUDY.md`: alternatives considered, why this design, and what I would do differently. Code comments are in Czech.
 
 ## How I work
 
