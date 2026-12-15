@@ -46,6 +46,6 @@ All requests are JSON with a Bearer token; default bridge address `http://127.0.
 | `POST /level` | move SL or TP of a position/order |
 
 The bridge is [ZOE Bridge](https://github.com/simonsemigi/zoe-bridge) – a free Windows app (Python, MetaTrader5
-package). Download `ZOE Bridge.exe` from its
+package). Download `ZOE.Bridge.exe` from its
 [Releases](https://github.com/simonsemigi/zoe-bridge/releases), create a token there and paste it into the
 indicator settings: **Token (from ZOE Bridge)** and **Bridge URL**.
