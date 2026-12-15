@@ -1,47 +1,50 @@
 // ============================================================================
 //  ZoneOrderEntry.cs
-//  Shift+drag v grafu = zóna. Z ní se spočítá vstup a SL a pošle se na
-//  Order Bridge v dashboardu (http://127.0.0.1:8787), který dopočítá lotáž
-//  na fixní risk a založí pending order v MT5.
+//  Shift+drag on the chart = a zone. Entry and SL are computed from it and sent
+//  to ZOE Bridge (http://127.0.0.1:8787), which sizes the lots for a fixed risk
+//  and places a pending order in MT5.
 //
-//  Obdélník si indikátor kreslí SÁM (rohy jako bar + cena), objekty
-//  z nativních kreslicích nástrojů ATASu se nečtou — ta cesta nefunguje.
+//  The indicator draws the rectangle ITSELF (corners as bar + price); objects
+//  from ATAS's native drawing tools are not read — that route doesn't work.
 //
-//  Tok:
-//    MouseDown (Shift+levé)  -> začátek zóny
-//    MouseMove               -> druhý roh, překreslení
-//    MouseUp                 -> top/bot/h, strana podle poslední Close,
-//                               POST /preview  (nic se neodesílá)
-//    klik na [SEND]          -> stejný payload na /order, po ok zóna zamčená
-//    Escape                  -> zóna pryč, odemčeno
+//  Flow:
+//    MouseDown (Shift+left)  -> zone start
+//    MouseMove               -> second corner, redraw
+//    MouseUp                 -> top/bot/h, side from the last Close,
+//                               POST /preview  (nothing is sent)
+//    click on [SEND]         -> the same payload to /order, zone locked on ok
+//    Escape                  -> zone removed, unlocked
 //
-//  Vlákna: HTTP jede v Task.Run, odpověď přistává do volatile polí a pak
-//  RedrawChart(). Kreslení i myš jsou na UI vlákně ATASu.
-//
-//  ---------------------------------------------------------------------------
-//  ČÁRY POZIC Z MT5 (/state, /level)
-//
-//  Smyčka v OnInitialize tahá z bridge /state a kreslí pozice, pendingy a jejich
-//  SL/TP přímo do grafu. Tah za čáru SL/TP = nová úroveň, Enter potvrdí, Esc zruší.
-//
-//  POLOHA SE PŘEPOČÍTÁVÁ, CENA NE. V ATASu jsou futures (NQ), v MT5 CFD
-//  (US100.cft) — netisknou stejné číslo, nesou basis. Čára se proto kreslí na
-//  `cena_MT5 × ratio`, kde ratio = poslední Close grafu / střed kotace MT5 ze
-//  snímku, vyhlazené EMA. Vizuálně pak SL leží tam, kde na grafu opravdu je,
-//  ale popisek i potvrzení ukazují SKUTEČNOU cenu v MT5 — to je to, co odejde.
-//  Nad `BasisMaxPct` se nepřepočítává vůbec (jiný instrument nebo stará data)
-//  a lišta to řekne. Stejná logika jako `basisOf` v charts/app.js v dashboardu.
-//
-//  Zpátky z grafu do MT5: cena_MT5 = cena_grafu / ratio, zaokrouhleno na tick
-//  MT5 symbolu (`step` ze snímku) — potvrzení tedy ukazuje přesně to, co se pošle.
+//  Threads: HTTP runs in Task.Run, the response lands in volatile fields, then
+//  RedrawChart(). Drawing and the mouse are on the ATAS UI thread.
 //
 //  ---------------------------------------------------------------------------
-//  ATAS X (macOS, build s ATASX): bridge běží v dashboardu na Windows u MT5 a Mac na
-//  něj jde přes Tailscale (`tailscale serve --tcp 8787` na Windows, jen pro tailnet;
-//  bridge dál vidí loopback a chce token). Proto jiná výchozí URL a HTTP klient přímo
-//  nad sockety — nativní klient macOS by nešifrované http na cizí adresu mohl blokovat
-//  (App Transport Security, ATAS X výjimku v Info.plist nemá). Barvy jsou System.Drawing,
-//  klávesy z Avalonie; logika je stejná pro obě platformy.
+//  MT5 POSITION LINES (/state, /level)
+//
+//  A loop started in OnInitialize polls /state from the bridge and draws positions,
+//  pendings and their SL/TP right on the chart. Dragging an SL/TP line = a new
+//  level, Enter confirms, Esc cancels.
+//
+//  THE POSITION IS CONVERTED, THE PRICE IS NOT. ATAS shows futures (NQ), MT5 a CFD
+//  (US100) — they don't print the same number, there is a basis. So a line is
+//  drawn at `price_MT5 × ratio`, where ratio = last chart Close / mid of the MT5
+//  quote from the snapshot, smoothed with an EMA. Visually the SL then sits where
+//  it really is on the chart, but the label and the confirmation show the REAL
+//  MT5 price — that is what gets sent. Above `BasisMaxPct` nothing is converted
+//  (another instrument or stale data) and the status line says so.
+//
+//  Back from the chart to MT5: price_MT5 = chart_price / ratio, rounded to the MT5
+//  symbol's tick (`step` from the snapshot) — the confirmation shows exactly what
+//  will be sent.
+//
+//  ---------------------------------------------------------------------------
+//  ATAS X (macOS, build with ATASX): the bridge runs on Windows next to MT5 and the
+//  Mac reaches it over a private network such as Tailscale (`tailscale serve --tcp
+//  8787` on Windows, tailnet only; the bridge still sees loopback and wants the
+//  token). Hence the HTTP client straight over sockets — the native macOS client
+//  could block plain http to a foreign address (App Transport Security, ATAS X has
+//  no exception in Info.plist). Colours are System.Drawing, keys come from Avalonia;
+//  the logic is the same on both platforms.
 // ============================================================================
 
 using System;
@@ -64,8 +67,8 @@ using OFT.Rendering.Control;
 using OFT.Rendering.Tools;
 
 #if ATASX
-// ATAS X nemá WPF: barvy jsou System.Drawing (Cyan, Gold… jsou statické vlastnosti Color),
-// klávesy z Avalonie — Enter i Escape tam jsou pod stejným jménem
+// ATAS X has no WPF: colours are System.Drawing (Cyan, Gold… are static Color properties),
+// keys come from Avalonia — Enter and Escape have the same names there
 using MediaColor = System.Drawing.Color;
 using MediaColors = System.Drawing.Color;
 using WpfKey = Avalonia.Input.Key;
@@ -82,90 +85,90 @@ namespace AtasTradingTools
     [DisplayName("Zone Order Entry")]
     public class ZoneOrderEntry : Indicator
     {
-        #region Parametry
+        #region Parameters
 
-        [Display(Name = "Token (z tabu Order Bridge)", GroupName = "Bridge", Order = 10)]
+        [Display(Name = "Token (from ZOE Bridge)", GroupName = "Bridge", Order = 10)]
         public string Token { get; set; } = "";
 
-        [Display(Name = "URL bridge", GroupName = "Bridge", Order = 20)]
+        [Display(Name = "Bridge URL", GroupName = "Bridge", Order = 20)]
 #if ATASX
-        // MT5 je na Windows; bridge dashboardu je odtud vidět jen přes tailnet
+        // MT5 runs on Windows; from a Mac set the bridge address on your private network
         public string BaseUrl { get; set; } = "http://127.0.0.1:8787";
 #else
         public string BaseUrl { get; set; } = "http://127.0.0.1:8787";
 #endif
 
-        [Display(Name = "Symbol pro bridge (prázdné = z grafu)", GroupName = "Bridge", Order = 30)]
+        [Display(Name = "Symbol for the bridge (empty = from chart)", GroupName = "Bridge", Order = 30)]
         public string SymbolOverride { get; set; } = "";
 
-        [Display(Name = "SL = násobek výšky zóny", GroupName = "Risk", Order = 40)]
+        [Display(Name = "SL = multiple of zone height", GroupName = "Risk", Order = 40)]
         [Range(0.1, 10)]
         public decimal SlMultiplier { get; set; } = 2m;
 
-        [Display(Name = "Varovat, když fees > % risku", GroupName = "Risk", Order = 41)]
+        [Display(Name = "Warn when fees > % of risk", GroupName = "Risk", Order = 41)]
         [Range(0, 100)]
         public decimal FeeWarnPctR { get; set; } = 25m;
 
-        [Display(Name = "Výplň zóny", GroupName = "Vzhled", Order = 50)]
+        [Display(Name = "Zone fill", GroupName = "Appearance", Order = 50)]
         public MediaColor ZoneFill { get; set; } = MediaColor.FromArgb(55, 34, 211, 238);
 
-        [Display(Name = "Okraj zóny", GroupName = "Vzhled", Order = 51)]
+        [Display(Name = "Zone border", GroupName = "Appearance", Order = 51)]
         public MediaColor ZoneBorder { get; set; } = MediaColors.Cyan;
 
-        [Display(Name = "Zóna po odeslání", GroupName = "Vzhled", Order = 52)]
+        [Display(Name = "Zone after sending", GroupName = "Appearance", Order = 52)]
         public MediaColor LockedBorder { get; set; } = MediaColors.Gold;
 
-        [Display(Name = "Text OK", GroupName = "Vzhled", Order = 53)]
+        [Display(Name = "Text OK", GroupName = "Appearance", Order = 53)]
         public MediaColor TextOk { get; set; } = MediaColors.Gainsboro;
 
-        [Display(Name = "Text chyba", GroupName = "Vzhled", Order = 54)]
+        [Display(Name = "Text error", GroupName = "Appearance", Order = 54)]
         public MediaColor TextError { get; set; } = MediaColors.OrangeRed;
 
-        [Display(Name = "Font size", GroupName = "Vzhled", Order = 60)]
+        [Display(Name = "Font size", GroupName = "Appearance", Order = 60)]
         [Range(8, 30)]
         public int FontSizePx { get; set; } = 11;
 
-        [Display(Name = "Kreslit pozice z MT5", GroupName = "MT5 čáry", Order = 70)]
+        [Display(Name = "Draw positions from MT5", GroupName = "MT5 lines", Order = 70)]
         public bool ShowMt5Lines { get; set; } = true;
 
-        [Display(Name = "Jak často se ptát (ms)", GroupName = "MT5 čáry", Order = 71)]
+        [Display(Name = "Poll interval (ms)", GroupName = "MT5 lines", Order = 71)]
         [Range(500, 10000)]
         public int PollMs { get; set; } = 1500;
 
-        // Nad tímto rozdílem se přestane přepočítávat. 3 % je default z dashboardu;
-        // u ropy (contango) může být basis větší, pak si to zvedni — lišta ho ukazuje.
-        [Display(Name = "Max basis pro přepočet (%)", GroupName = "MT5 čáry", Order = 72)]
+        // Above this difference nothing is converted. 3 % is the default; for oil
+        // (contango) the basis can be bigger, then raise it — the status line shows it.
+        [Display(Name = "Max basis for conversion (%)", GroupName = "MT5 lines", Order = 72)]
         [Range(0.1, 50)]
         public decimal BasisMaxPct { get; set; } = 3m;
 
-        [Display(Name = "Tahat SL/TP myší", GroupName = "MT5 čáry", Order = 73)]
+        [Display(Name = "Drag SL/TP with the mouse", GroupName = "MT5 lines", Order = 73)]
         public bool AllowDrag { get; set; } = true;
 
-        [Display(Name = "Čára vstupu", GroupName = "MT5 čáry", Order = 74)]
+        [Display(Name = "Entry line", GroupName = "MT5 lines", Order = 74)]
         public MediaColor EntryColor { get; set; } = MediaColors.Khaki;
 
-        [Display(Name = "Čára SL", GroupName = "MT5 čáry", Order = 75)]
+        [Display(Name = "SL line", GroupName = "MT5 lines", Order = 75)]
         public MediaColor SlColor { get; set; } = MediaColor.FromArgb(255, 239, 83, 80);
 
-        [Display(Name = "Čára TP", GroupName = "MT5 čáry", Order = 76)]
+        [Display(Name = "TP line", GroupName = "MT5 lines", Order = 76)]
         public MediaColor TpColor { get; set; } = MediaColor.FromArgb(255, 38, 198, 118);
 
         #endregion
 
-        #region Konstanty a HTTP
+        #region Constants and HTTP
 
         private const string SendLabel = "SEND";
         private const int SendW = 64, SendH = 22;
 
-        // Jeden klient na celý DLL. Timeout 3 s — bridge je na loopbacku (z Macu přes
-        // tailnet, ~35 ms), když neodpoví do 3 s, neběží nebo je zaseklý a čekat dál nemá smysl.
+        // One client for the whole DLL. Timeout 3 s — the bridge is on loopback (from a Mac
+        // over the tailnet, ~35 ms); no answer in 3 s means it is down or stuck, no point waiting.
 #if ATASX
         private static readonly HttpClient Http = new(new SocketsHttpHandler()) { Timeout = TimeSpan.FromSeconds(3) };
-        private const string Unreachable = "bridge nedostupný (dashboard na Windows / Tailscale)";
-        private const string Mono = "Menlo";          // Consolas na macOS není
+        private const string Unreachable = "bridge unreachable (ZOE Bridge on Windows / network)";
+        private const string Mono = "Menlo";          // no Consolas on macOS
 #else
         private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(3) };
-        private const string Unreachable = "appka neběží";
+        private const string Unreachable = "ZOE Bridge not running";
         private const string Mono = "Consolas";
 #endif
 
@@ -177,30 +180,30 @@ namespace AtasTradingTools
 
         #endregion
 
-        #region Stav
+        #region State
 
-        // --- zóna: jen UI vlákno (myš + render)
+        // --- zone: UI thread only (mouse + render)
         private bool _dragging;
         private bool _hasZone;
         private int _bar1, _bar2;
         private decimal _p1, _p2;
         private Rectangle _sendRect = Rectangle.Empty;
-        private string _inZoneText;             // "cena v zóně" apod. — nic se neposílá
+        private string _inZoneText;             // "price in zone" etc. — nothing is sent
 
-        // --- sdílené s HTTP vláknem
-        private volatile BridgePayload _payload; // poslední spočítaný payload
-        private volatile BridgeResponse _resp;   // poslední odpověď bridge
-        private volatile string _error;          // síťová chyba (ne reject bridge)
+        // --- shared with the HTTP thread
+        private volatile BridgePayload _payload; // last computed payload
+        private volatile BridgeResponse _resp;   // last bridge response
+        private volatile string _error;          // network error (not a bridge reject)
         private volatile string _lastKind;       // "preview" | "order"
-        private volatile bool _inFlight;         // ať drag negeneruje desítky requestů
-        private volatile bool _wantPreview;      // preview, který dorazil během in-flight
-        private volatile bool _locked;           // po odeslání, do Escape
-        private int _seq;                        // číslo zóny; stará odpověď se zahodí
+        private volatile bool _inFlight;         // so a drag doesn't fire dozens of requests
+        private volatile bool _wantPreview;      // preview that arrived while one was in flight
+        private volatile bool _locked;           // after sending, until Escape
+        private int _seq;                        // zone number; a stale response is dropped
 
         private readonly RenderFont _font;
         private readonly RenderFont _fontBold;
 
-        // --- MT5 čáry: sdílené s pollovacím vláknem
+        // --- MT5 lines: shared with the polling thread
         private volatile StateResponse _state;
         private volatile string _stateError;
         private volatile LevelResponse _levelResp;
@@ -208,20 +211,20 @@ namespace AtasTradingTools
         private volatile bool _levelInFlight;
         private CancellationTokenSource _pollCts;
 
-        // --- basis a tah: výhradně UI vlákno (render + myš)
-        private decimal _ratio;                 // 0 = ještě nespočítaný
-        private bool _basisOff;                 // rozdíl nad BasisMaxPct → nepřepočítává se
-        private readonly List<Target> _targets = new();   // co je kde na obrazovce, pro hit-test
-        private Target _drag;                   // za co se právě táhne (nebo čeká na Enter)
-        private bool _dragActive;               // drží se myš
-        private bool _dragPending;              // pustil myš, čeká na Enter
-        private decimal _dragMt5;               // cena, která odejde do MT5
-        private string _dragLevel;              // "sl" | "tp" — u tahu ze vstupu podle směru
+        // --- basis and drag: UI thread only (render + mouse)
+        private decimal _ratio;                 // 0 = not computed yet
+        private bool _basisOff;                 // difference above BasisMaxPct → no conversion
+        private readonly List<Target> _targets = new();   // what is where on screen, for hit-testing
+        private Target _drag;                   // what is being dragged (or waiting for Enter)
+        private bool _dragActive;               // mouse button held
+        private bool _dragPending;              // mouse released, waiting for Enter
+        private decimal _dragMt5;               // the price that goes to MT5
+        private string _dragLevel;              // "sl" | "tp" — when dragging from the entry, by direction
         private int _dragY;
         private Rectangle _okRect = Rectangle.Empty;
 
-        private const int GrabPx = 5;           // tolerance zasažení čáry
-        private const decimal BasisEma = 0.3m;  // stejné vyhlazení jako charts/app.js
+        private const int GrabPx = 5;           // line hit tolerance
+        private const decimal BasisEma = 0.3m;  // smoothing factor
 
         #endregion
 
@@ -240,7 +243,7 @@ namespace AtasTradingTools
 
         protected override void OnCalculate(int bar, decimal value) { }
 
-        #region Smyčka /state
+        #region /state loop
 
         protected override void OnInitialize()
         {
@@ -269,8 +272,8 @@ namespace AtasTradingTools
             _pollCts = cts;
             var tok = cts.Token;
 
-            // Vlastní smyčka, ne pollování z OnRender: na zavřeném trhu se nekreslí,
-            // a čáry pozic mají být aktuální i tak.
+            // Own loop, not polling from OnRender: nothing renders on a closed market,
+            // and the position lines must be current anyway.
             _ = Task.Run(async () =>
             {
                 while (!tok.IsCancellationRequested)
@@ -312,10 +315,10 @@ namespace AtasTradingTools
                     _stateError = parsed.Ok ? null : (parsed.RejectReason ?? $"HTTP {(int)resp.StatusCode}");
                 }
             }
-            // Timeout HttpClienta hodí TaskCanceledException, a ta dědí z
-            // OperationCanceledException — bez `when` by splynul s naším vypnutím.
+            // An HttpClient timeout throws TaskCanceledException, which derives from
+            // OperationCanceledException — without `when` it would look like our shutdown.
             catch (OperationCanceledException) when (tok.IsCancellationRequested) { return; }
-            catch (OperationCanceledException) { _stateError = "bridge neodpověděl do 3 s"; }
+            catch (OperationCanceledException) { _stateError = "bridge did not answer within 3 s"; }
             catch (HttpRequestException) { _stateError = Unreachable; }
             catch (Exception ex) { _stateError = Trunc(ex.Message, 60); }
 
@@ -325,11 +328,11 @@ namespace AtasTradingTools
 
         #endregion
 
-        #region Basis — poloha ano, cena ne
+        #region Basis — position yes, price no
 
         /// <summary>
-        /// ratio = Close grafu / střed kotace MT5, vyhlazené EMA. Cena z MT5 se jím
-        /// NÁSOBÍ, aby čára ležela na správné poloze v grafu; zpátky se dělí.
+        /// ratio = chart Close / mid of the MT5 quote, smoothed with an EMA. The MT5 price is
+        /// MULTIPLIED by it so the line sits at the right place on the chart; back it is divided.
         /// </summary>
         private decimal Basis()
         {
@@ -347,7 +350,7 @@ namespace AtasTradingTools
             var max = BasisMaxPct / 100m;
             if (Math.Abs(r - 1m) >= max)
             {
-                _basisOff = true;          // jiný instrument nebo stará data — nepřepočítávat
+                _basisOff = true;          // another instrument or stale data — don't convert
                 _ratio = 1m;
                 return 1m;
             }
@@ -358,7 +361,7 @@ namespace AtasTradingTools
 
         private int YOf(decimal mt5Price, decimal ratio) => ChartInfo.GetYByPrice(mt5Price * ratio);
 
-        /// <summary>Z pixelu na cenu v MT5, zaokrouhlenou na tick MT5 symbolu.</summary>
+        /// <summary>From a pixel to the MT5 price, rounded to the MT5 symbol's tick.</summary>
         private decimal Mt5PriceAt(int y, decimal ratio, decimal step)
         {
             var chart = ChartInfo.PriceChartContainer.GetPriceByY(y);
@@ -370,14 +373,14 @@ namespace AtasTradingTools
 
         #endregion
 
-        #region Myš a klávesnice
+        #region Mouse and keyboard
 
         public override bool ProcessMouseDown(RenderControlMouseEventArgs e)
         {
             if (e.Button != RenderControlMouseButtons.Left)
                 return false;
 
-            // tlačítko SEND má přednost před kreslením
+            // the SEND button wins over drawing
             if (_hasZone && !_locked && !_inFlight && _payload != null
                 && _sendRect != Rectangle.Empty && _sendRect.Contains(e.Location))
             {
@@ -386,7 +389,7 @@ namespace AtasTradingTools
                 return true;
             }
 
-            // potvrzení tahu SL/TP má přednost taky
+            // so does confirming an SL/TP drag
             if (_dragPending && _okRect != Rectangle.Empty && _okRect.Contains(e.Location))
             {
                 SendLevel();
@@ -394,8 +397,8 @@ namespace AtasTradingTools
                 return true;
             }
 
-            // Tah za čáru SL/TP. Bez Shiftu, takže se se zónou nepotkají — a je to
-            // tady schválně dřív: kdo klikne na čáru, nechce kreslit zónu.
+            // Dragging an SL/TP line. No Shift, so it never clashes with the zone — and it
+            // is checked first on purpose: clicking a line means no zone is wanted.
             if (AllowDrag && ShowMt5Lines && !e.Shift && !_levelInFlight)
             {
                 var hit = HitTest(e.Location);
@@ -417,7 +420,7 @@ namespace AtasTradingTools
             if (!ChartInfo.PriceChartContainer.Region.Contains(e.Location))
                 return false;
 
-            _seq++;                                  // nová zóna = nová generace
+            _seq++;                                  // new zone = new generation
             _bar1 = _bar2 = ChartInfo.MouseLocationInfo.BarBelowMouse;
             _p1 = _p2 = PriceAt(e.Y);
             _dragging = true;
@@ -450,7 +453,7 @@ namespace AtasTradingTools
         {
             if (_dragActive)
             {
-                // Pustit myš NEODESÍLÁ. Je to živý účet, chce to potvrzení.
+                // Releasing the mouse does NOT send. It's a live account, it needs a confirmation.
                 _dragActive = false;
                 UpdateDrag(e.Y);
                 _dragPending = _drag != null && _dragMt5 > 0 && _dragLevel != null;
@@ -476,7 +479,7 @@ namespace AtasTradingTools
             }
             if (e.Key == WpfKey.Escape && (_dragPending || _dragActive))
             {
-                CancelDrag();          // Esc ruší nejdřív tah, až potom zónu
+                CancelDrag();          // Esc cancels the drag first, the zone after
                 RedrawChart();
                 return true;
             }
@@ -510,13 +513,13 @@ namespace AtasTradingTools
             _dragMt5 = Mt5PriceAt(y, ratio, _drag.Step);
             if (_drag.Level == "entry")
             {
-                // Tah z čáry pozice zakládá CHYBĚJÍCÍ úroveň: na ztrátové straně SL,
-                // na ziskové TP. Směr se pozná až z toho, kam se táhne.
-                var ztrata = _drag.Side == "buy" ? _dragMt5 < _drag.Mt5 : _dragMt5 > _drag.Mt5;
-                var chce = ztrata ? "sl" : "tp";
-                // Na stranu, kde úroveň už JE, se ze vstupu netahá — jinak by tah za
-                // vstup tiše přepsal existující SL. Ten se tahá za svou vlastní čáru.
-                _dragLevel = (chce == "sl" ? _drag.HasSl : _drag.HasTp) ? null : chce;
+                // Dragging from the position line creates a MISSING level: SL on the losing
+                // side, TP on the winning side. The direction is known only from the drag.
+                var losing = _drag.Side == "buy" ? _dragMt5 < _drag.Mt5 : _dragMt5 > _drag.Mt5;
+                var want = losing ? "sl" : "tp";
+                // No drag from the entry towards a side where a level already EXISTS — it
+                // would silently overwrite the SL. That one is dragged by its own line.
+                _dragLevel = (want == "sl" ? _drag.HasSl : _drag.HasTp) ? null : want;
             }
             else
             {
@@ -533,7 +536,7 @@ namespace AtasTradingTools
             _okRect = Rectangle.Empty;
         }
 
-        /// <summary>Odhad P/L na tažené úrovni z hodnoty bodu ve snímku.</summary>
+        /// <summary>Estimated P/L at the dragged level from the point value in the snapshot.</summary>
         private double? DragPnl()
         {
             if (_drag == null || _drag.Vpt <= 0 || _drag.Volume <= 0)
@@ -570,7 +573,7 @@ namespace AtasTradingTools
 
         #endregion
 
-        #region Výpočet zóny
+        #region Zone calculation
 
         private void FinalizeZone()
         {
@@ -580,23 +583,23 @@ namespace AtasTradingTools
 
             if (h <= 0)
             {
-                _inZoneText = "zóna má nulovou výšku";
+                _inZoneText = "zone has zero height";
                 return;
             }
             if (CurrentBar < 1)
             {
-                _inZoneText = "graf bez dat";
+                _inZoneText = "chart has no data";
                 return;
             }
 
             var last = GetCandle(CurrentBar - 1).Close;
             string side;
             decimal entry;
-            if (last > top)       { side = "buy";  entry = top; }   // limit pod trhem
-            else if (last < bot)  { side = "sell"; entry = bot; }   // limit nad trhem
+            if (last > top)       { side = "buy";  entry = top; }   // limit below the market
+            else if (last < bot)  { side = "sell"; entry = bot; }   // limit above the market
             else
             {
-                _inZoneText = "cena v zóně";
+                _inZoneText = "price in zone";
                 _payload = null;
                 return;
             }
@@ -607,7 +610,7 @@ namespace AtasTradingTools
                 Token = Token ?? "",
                 Sym = Sym(),
                 Side = side,
-                EntryOffset = entry - last,       // buy: záporné, sell: kladné
+                EntryOffset = entry - last,       // buy: negative, sell: positive
                 SlPoints = h * SlMultiplier,
                 ZoneHeight = h,
             };
@@ -631,7 +634,7 @@ namespace AtasTradingTools
             if (_inFlight)
             {
                 if (kind == "preview")
-                    _wantPreview = true;         // dorazí hned po tom běžícím
+                    _wantPreview = true;         // goes right after the running one
                 return;
             }
 
@@ -657,10 +660,10 @@ namespace AtasTradingTools
 
                     BridgeResponse parsed = null;
                     try { parsed = JsonSerializer.Deserialize<BridgeResponse>(body, JsonOpts); }
-                    catch (JsonException) { /* není JSON — spadne to do HTTP chyby níž */ }
+                    catch (JsonException) { /* not JSON — falls into the HTTP error below */ }
 
                     if (seq != _seq)
-                        return;                      // mezitím je jiná zóna, odpověď je stará
+                        return;                      // another zone meanwhile, the response is stale
 
                     if (parsed == null)
                     {
@@ -680,7 +683,7 @@ namespace AtasTradingTools
                 }
                 catch (TaskCanceledException)
                 {
-                    if (seq == _seq) _error = "bridge neodpověděl do 3 s";
+                    if (seq == _seq) _error = "bridge did not answer within 3 s";
                 }
                 catch (Exception ex)
                 {
@@ -714,7 +717,7 @@ namespace AtasTradingTools
                 Kind = _drag.Kind,
                 Ticket = _drag.Ticket,
                 Level = _dragLevel,
-                Price = _dragMt5,              // cena v MT5, ne v grafu
+                Price = _dragMt5,              // MT5 price, not the chart price
             };
             var url = (BaseUrl ?? "").TrimEnd('/') + "/level";
 
@@ -741,16 +744,16 @@ namespace AtasTradingTools
                         _levelResp = parsed;
                 }
                 catch (HttpRequestException) { _levelError = Unreachable; }
-                catch (TaskCanceledException) { _levelError = "bridge neodpověděl do 3 s"; }
+                catch (TaskCanceledException) { _levelError = "bridge did not answer within 3 s"; }
                 catch (Exception ex) { _levelError = Trunc(ex.Message, 60); }
                 finally
                 {
                     _levelInFlight = false;
                     var r = _levelResp;
                     if (r != null && r.Ok)
-                        CancelDrag();          // úroveň se potvrdila, snímek ji přinese sám
+                        CancelDrag();          // level confirmed, the snapshot will bring it
                     else
-                        _dragPending = _drag != null;   // ať jde zkusit znovu nebo zrušit Escem
+                        _dragPending = _drag != null;   // so it can be retried or cancelled with Esc
                     RedrawChart();
                 }
             });
@@ -767,12 +770,12 @@ namespace AtasTradingTools
 
             var region = ChartInfo.PriceChartContainer.Region;
             var hint = AllowDrag && ShowMt5Lines
-                ? "Shift+drag = zóna  ·  tah za SL/TP = posun  ·  Enter potvrdí  ·  Esc zruší"
-                : "Shift+drag = zóna  ·  Esc = zrušit";
+                ? "Shift+drag = zone  ·  drag SL/TP = move  ·  Enter confirms  ·  Esc cancels"
+                : "Shift+drag = zone  ·  Esc = cancel";
             context.DrawString(hint, _font, Color.FromArgb(120, 200, 200, 200),
                 region.Left + 8, region.Top + 6);
 
-            DrawMt5(context, region);        // čáry pozic pod zónou
+            DrawMt5(context, region);        // position lines below the zone
 
             if (!_hasZone)
                 return;
@@ -812,12 +815,12 @@ namespace AtasTradingTools
             foreach (var it in st.Items)
             {
                 var step = (decimal)(it.Step > 0 ? it.Step : 0);
-                var popis = it.Kind == "ord" ? (it.Type ?? "ORDER") : (it.Side == "buy" ? "LONG" : "SHORT");
-                var baseTxt = $"{popis} {FmtLots(it.Volume)} #{it.Ticket}{(it.Bridge ? " ⚙" : "")}";
+                var label = it.Kind == "ord" ? (it.Type ?? "ORDER") : (it.Side == "buy" ? "LONG" : "SHORT");
+                var baseTxt = $"{label} {FmtLots(it.Volume)} #{it.Ticket}{(it.Bridge ? " ⚙" : "")}";
 
                 Line(context, region, (decimal)it.Price, ratio, D(EntryColor), DashStyle.Dash, 1.4f,
                      baseTxt, it, lineH);
-                if (it.Sl <= 0 || it.Tp <= 0)        // ze vstupu se jen ZAKLÁDÁ, ne přepisuje
+                if (it.Sl <= 0 || it.Tp <= 0)        // from the entry a level is only CREATED, never overwritten
                     _targets.Add(Mk(it, "entry", (decimal)it.Price, ratio, step));
 
                 if (it.Sl > 0)
@@ -872,24 +875,24 @@ namespace AtasTradingTools
             }
             else if (st == null)
             {
-                txt = "MT5: čekám…";
+                txt = "MT5: waiting…";
             }
             else
             {
                 var n = st.Items?.Count ?? 0;
-                // Basis je ta podstatná informace: o kolik % se poloha posouvá.
+                // The basis is the key information: by how many % the position is shifted.
                 var basis = _basisOff
-                    ? $"basis > {BasisMaxPct:0.#} % → NEPŘEPOČÍTÁVÁM"
+                    ? $"basis > {BasisMaxPct:0.#} % → NOT CONVERTING"
                     : $"basis {(ratio - 1m) * 100m:+0.00;-0.00;0.00} %";
-                // Režim vždycky slovem: samotná chybějící přípona „DRY-RUN" se nedala
-                // odlišit od ostrého účtu na první pohled — ostré je proto barvou chyby.
-                txt = $"MT5 {st.Account} · {(n == 0 ? "nic otevřeného" : n + " úrovní")} · {basis}"
-                      + (st.DryRun ? " · DRY-RUN" : " · OSTRÉ");
+                // Mode always in words: a merely missing "DRY-RUN" could not be told from a
+                // live account at a glance — so live is shown in the error colour.
+                txt = $"MT5 {st.Account} · {(n == 0 ? "nothing open" : n + " levels")} · {basis}"
+                      + (st.DryRun ? " · DRY-RUN" : " · LIVE");
                 if (_basisOff || !st.DryRun)
                     col = D(TextError);
             }
             var sz = context.MeasureString(txt, _font);
-            // vpravo dole — vpravo nahoře sedí info čtvereček
+            // bottom right — the info box sits top right
             context.DrawString(txt, _font, col, region.Right - sz.Width - 6, region.Bottom - sz.Height - 6);
         }
 
@@ -905,32 +908,32 @@ namespace AtasTradingTools
             var resp = _levelResp;
             var lerr = _levelError;
             var pnl = DragPnl();
-            // Potvrzení ukazuje cenu v MT5 — to je to, co odejde. Cena v grafu je jen pro orientaci.
-            var hlavni = _dragLevel == null
-                ? "tahej za čáru SL/TP"          // na téhle straně úroveň už existuje
+            // The confirmation shows the MT5 price — that is what gets sent. The chart price is for orientation.
+            var head = _dragLevel == null
+                ? "drag the SL/TP line"          // a level already exists on this side
                 : $"{_dragLevel.ToUpperInvariant()} → {FmtDig((double)_dragMt5, _drag.Digits)}";
-            var radky = new List<(string text, Color color)>
+            var rows = new List<(string text, Color color)>
             {
-                (hlavni, col),
+                (head, col),
             };
             if (!_basisOff && ratio != 1m)
-                radky.Add(($"v grafu {FmtDig((double)(_dragMt5 * ratio), _drag.Digits)}",
+                rows.Add(($"on chart {FmtDig((double)(_dragMt5 * ratio), _drag.Digits)}",
                            Color.FromArgb(150, 180, 190, 200)));
             if (pnl.HasValue)
-                radky.Add(($"P/L {pnl.Value:+#,##0.00;-#,##0.00;0}", D(TextOk)));
+                rows.Add(($"P/L {pnl.Value:+#,##0.00;-#,##0.00;0}", D(TextOk)));
             if (lerr != null)
-                radky.Add(($"chyba: {lerr}", D(TextError)));
+                rows.Add(($"error: {lerr}", D(TextError)));
             else if (resp != null && !resp.Ok)
-                radky.Add(($"odmítnuto: {Trunc(resp.RejectReason, 60)}", D(TextError)));
+                rows.Add(($"rejected: {Trunc(resp.RejectReason, 60)}", D(TextError)));
             else if (_levelInFlight)
-                radky.Add(("posílám…", D(TextOk)));
+                rows.Add(("sending…", D(TextOk)));
             else if (_dragPending)
-                radky.Add(("Enter potvrdí · Esc zruší", D(TextOk)));
+                rows.Add(("Enter confirms · Esc cancels", D(TextOk)));
 
             var w = 0;
-            foreach (var r in radky)
+            foreach (var r in rows)
                 w = Math.Max(w, context.MeasureString(r.text, _fontBold).Width);
-            var h = radky.Count * (lineH + 2) + 8;
+            var h = rows.Count * (lineH + 2) + 8;
             var bx = Math.Max(region.Left + 4, Math.Min(region.Right - w - 16, region.Left + 90));
             var by = Math.Max(region.Top + 2, Math.Min(region.Bottom - h - 2, y + 6));
             var box = new Rectangle(bx, by, w + 12, h);
@@ -938,9 +941,9 @@ namespace AtasTradingTools
             context.DrawRectangle(new RenderPen(col, 1.5f), box);
 
             var ty = by + 4;
-            for (var i = 0; i < radky.Count; i++)
+            for (var i = 0; i < rows.Count; i++)
             {
-                context.DrawString(radky[i].text, i == 0 ? _fontBold : _font, radky[i].color,
+                context.DrawString(rows[i].text, i == 0 ? _fontBold : _font, rows[i].color,
                                    bx + 6, ty);
                 ty += lineH + 2;
             }
@@ -970,7 +973,7 @@ namespace AtasTradingTools
             var lines = new System.Collections.Generic.List<(string text, Color color, bool bold)>();
 
             var h = Math.Abs(_p1 - _p2);
-            lines.Add(($"zóna {Fmt(Math.Min(_p1, _p2))} – {Fmt(Math.Max(_p1, _p2))}  h={Fmt(h)}",
+            lines.Add(($"zone {Fmt(Math.Min(_p1, _p2))} – {Fmt(Math.Max(_p1, _p2))}  h={Fmt(h)}",
                        Color.FromArgb(170, 200, 200, 200), false));
 
             var resp = _resp;
@@ -982,51 +985,51 @@ namespace AtasTradingTools
             else if (_inZoneText != null)
                 lines.Add((_inZoneText, err, true));
             else if (error != null)
-                lines.Add((error, err, true));                 // "appka neběží" apod.
+                lines.Add((error, err, true));                 // "ZOE Bridge not running" etc.
             else if (resp == null && _inFlight)
-                lines.Add(("čekám na bridge…", ok, false));
+                lines.Add(("waiting for the bridge…", ok, false));
             else if (resp != null && !resp.Ok)
-                lines.Add((resp.RejectReason ?? "odmítnuto", err, true));   // jediná zpětná vazba
+                lines.Add((resp.RejectReason ?? "rejected", err, true));   // the only feedback
             else if (resp != null)
             {
                 var side = payload?.Side == "buy" ? "BUY LIMIT" : "SELL LIMIT";
-                // Bridge posila i prepocet do jednotek, ve kterych se uvazuje
-                // (1 NQ = 20 lotu US100.cft). Lotaz je uz v lotech brokera.
-                var vJednotkach = resp.Contracts.HasValue && !string.IsNullOrEmpty(resp.ContractUnit)
+                // The bridge also sends the size in the units you think in
+                // (1 NQ = 20 lots of US100). The lots already are the broker's lots.
+                var inUnits = resp.Contracts.HasValue && !string.IsNullOrEmpty(resp.ContractUnit)
                     ? $"   = {FmtLots(resp.Contracts)} {resp.ContractUnit}"
                     : "";
-                lines.Add(($"{side}  {FmtLots(resp.Lots)} lot{vJednotkach}", ok, true));
+                lines.Add(($"{side}  {FmtLots(resp.Lots)} lot{inUnits}", ok, true));
                 lines.Add(($"entry {Fmt(resp.Entry)}   SL {Fmt(resp.Sl)}", ok, false));
                 lines.Add(($"risk  {resp.RiskActual?.ToString("0.00") ?? "—"}"
-                           + (payload != null ? $"   SL {Fmt(payload.SlPoints)} b" : ""), ok, false));
-                // Poplatky počítá bridge z historie dealů v MT5: komise na vstupu
-                // + na výstupu na SL. Lotáž se jimi NEmění, risk je pořád bez nich.
+                           + (payload != null ? $"   SL {Fmt(payload.SlPoints)} pt" : ""), ok, false));
+                // The bridge computes fees from the MT5 deal history: commission on entry
+                // + on exit at the SL. Lots are NOT changed by them, the risk excludes them.
                 var dim = Color.FromArgb(170, 200, 200, 200);
                 if (resp.Fees.HasValue)
                 {
                     double? pctR = resp.FeesR.HasValue ? resp.FeesR.Value * 100 : null;
                     var warn = pctR.HasValue && FeeWarnPctR > 0 && pctR.Value >= (double)FeeWarnPctR;
-                    var naSl = resp.RiskActual.HasValue
-                        ? $"   při SL −{resp.RiskActual.Value + resp.Fees.Value:0.00}"
+                    var atSl = resp.RiskActual.HasValue
+                        ? $"   at SL −{resp.RiskActual.Value + resp.Fees.Value:0.00}"
                         : "";
                     lines.Add(($"fees  ~{resp.Fees.Value:0.00}"
-                               + (pctR.HasValue ? $" = {pctR.Value:0.0} % R" : "") + naSl,
+                               + (pctR.HasValue ? $" = {pctR.Value:0.0} % R" : "") + atSl,
                                warn ? err : ok, warn));
                 }
                 else if (!string.IsNullOrEmpty(resp.FeeBasis))
                     lines.Add(($"fees  ? ({Trunc(resp.FeeBasis, 48)})", dim, false));
                 if (resp.SwapNight.HasValue)
-                    lines.Add(($"swap/noc  {resp.SwapNight.Value:0.00}", dim, false));
+                    lines.Add(($"swap/night  {resp.SwapNight.Value:0.00}", dim, false));
                 if (_locked)
-                    lines.Add((resp.Ticket.HasValue ? $"ODESLÁNO  #{resp.Ticket}" : "ODESLÁNO",
+                    lines.Add((resp.Ticket.HasValue ? $"SENT  #{resp.Ticket}" : "SENT",
                                border, true));
                 else if (_lastKind == "order")
-                    lines.Add(("order neprošel — viz výš", err, true));
+                    lines.Add(("order failed — see above", err, true));
             }
             if (_locked)
-                lines.Add(("Esc = odemknout (order v MT5 zůstává)", Color.FromArgb(170, 200, 200, 200), false));
+                lines.Add(("Esc = unlock (the order stays in MT5)", Color.FromArgb(170, 200, 200, 200), false));
 
-            // panel nad zónou, když se nevejde, tak pod ni
+            // panel above the zone, below it if it doesn't fit
             int w = 0, hh = 8;
             foreach (var l in lines)
             {
@@ -1051,7 +1054,7 @@ namespace AtasTradingTools
                 ty += context.MeasureString(l.text, f).Height + 2;
             }
 
-            // SEND — jen když preview prošlo a ještě se neodeslalo
+            // SEND — only when the preview passed and nothing was sent yet
             _sendRect = Rectangle.Empty;
             if (!_locked && !_dragging && resp != null && resp.Ok && payload != null
                 && _lastKind == "preview" && error == null)
@@ -1070,7 +1073,7 @@ namespace AtasTradingTools
 
         #endregion
 
-        #region Pomocné
+        #region Helpers
 
         private static Color D(MediaColor c) => Color.FromArgb(c.A, c.R, c.G, c.B);
 
@@ -1085,7 +1088,7 @@ namespace AtasTradingTools
 
         private string Fmt(double? v) => v.HasValue ? Fmt((decimal)v.Value) : "—";
 
-        // crypto: lotáž klidně v desítkách milionů, žádné zaokrouhlení na celé
+        // crypto: lots can be tens of millions, no rounding to whole numbers
         private static string FmtLots(double? v)
             => v.HasValue ? v.Value.ToString("#,##0.########") : "—";
 
@@ -1112,14 +1115,14 @@ namespace AtasTradingTools
             public string Kind;          // "pos" | "ord"
             public string Level;         // "sl" | "tp" | "entry"
             public int Y;
-            public decimal Step;         // tick MT5 symbolu
+            public decimal Step;         // the MT5 symbol's tick
             public int Digits;
-            public decimal Mt5;          // cena té úrovně v MT5
-            public decimal Mt5Entry;     // vstup, kvůli odhadu P/L
+            public decimal Mt5;          // the level's price in MT5
+            public decimal Mt5Entry;     // entry, for the P/L estimate
             public string Side;
             public double Vpt;
             public double Volume;
-            public bool HasSl;           // kvůli tahu ze vstupu: co už existuje, se nepřepisuje
+            public bool HasSl;           // for dragging from the entry: what exists is never overwritten
             public bool HasTp;
         }
 
@@ -1154,7 +1157,7 @@ namespace AtasTradingTools
             [JsonPropertyName("ask")] public double Ask { get; set; }
         }
 
-        // pole podle mt5_snapshot() v order_bridge/service.py
+        // fields as in mt5_snapshot() in ZOE Bridge (zoe_bridge/core.py)
         private sealed class StateItem
         {
             [JsonPropertyName("kind")]   public string Kind { get; set; }
@@ -1199,7 +1202,7 @@ namespace AtasTradingTools
             [JsonPropertyName("contract_unit")] public string ContractUnit { get; set; }
             [JsonPropertyName("ticket")]        public long? Ticket { get; set; }
             [JsonPropertyName("retcode")]       public int? Retcode { get; set; }
-            // poplatky — jména podle COST_KEYS v order_bridge/service.py
+            // fees — names as COST_KEYS in ZOE Bridge (zoe_bridge/core.py)
             [JsonPropertyName("fees")]          public double? Fees { get; set; }
             [JsonPropertyName("fee_open")]      public double? FeeOpen { get; set; }
             [JsonPropertyName("fee_close")]     public double? FeeClose { get; set; }
