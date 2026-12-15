@@ -22,8 +22,8 @@
 //  MT5 POSITION LINES (/state, /level)
 //
 //  A loop started in OnInitialize polls /state from the bridge and draws positions,
-//  pendings and their SL/TP right on the chart. Dragging an SL/TP line = a new
-//  level, Enter confirms, Esc cancels.
+//  pendings and their SL/TP right on the chart; a position's entry line carries
+//  its open P/L. Dragging an SL/TP line = a new level, Enter confirms, Esc cancels.
 //
 //  THE POSITION IS CONVERTED, THE PRICE IS NOT. ATAS shows futures (NQ), MT5 a CFD
 //  (US100) — they don't print the same number, there is a basis. So a line is
@@ -816,7 +816,8 @@ namespace AtasTradingTools
             {
                 var step = (decimal)(it.Step > 0 ? it.Step : 0);
                 var label = it.Kind == "ord" ? (it.Type ?? "ORDER") : (it.Side == "buy" ? "LONG" : "SHORT");
-                var baseTxt = $"{label} {FmtLots(it.Volume)} #{it.Ticket}{(it.Bridge ? " ⚙" : "")}";
+                var baseTxt = $"{label} {FmtLots(it.Volume)} #{it.Ticket}{(it.Bridge ? " ⚙" : "")}"
+                              + (it.Kind == "pos" ? Pnl(it.Profit, st.Currency) : "");   // open P/L as MT5 shows it
 
                 Line(context, region, (decimal)it.Price, ratio, D(EntryColor), DashStyle.Dash, 1.4f,
                      baseTxt, it, lineH);
@@ -1175,6 +1176,7 @@ namespace AtasTradingTools
             [JsonPropertyName("digits")] public int? Digits { get; set; }
             [JsonPropertyName("sl_pnl")] public double? SlPnl { get; set; }
             [JsonPropertyName("tp_pnl")] public double? TpPnl { get; set; }
+            [JsonPropertyName("profit")] public double? Profit { get; set; }   // open positions only
         }
 
         private sealed class StateResponse

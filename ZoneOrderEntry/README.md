@@ -22,9 +22,10 @@ carry a basis, so the same level has a different price on each platform.
   (too small, too big, duplicate, stop too close for the broker…) shows the reason in red.
 - **[SEND]** submits the same payload (`POST /order`); the zone locks and shows the ticket.
 - **Live MT5 lines:** open positions and pending orders of the chart's symbol are drawn as entry / SL / TP lines
-  with P/L at each level (`GET /state`). Dragging a SL or TP line moves it – nothing is sent until you confirm
-  with Enter, and the confirmation shows the exact price that will go to MT5 (`POST /level`). Dragging from the
-  entry line creates a missing SL/TP, but never silently overwrites an existing one.
+  with P/L at each level (`GET /state`). An open position's entry line also shows its open P/L, the same
+  figure as MT5's Profit column, refreshed with every poll. Dragging a SL or TP line moves it – nothing is sent
+  until you confirm with Enter, and the confirmation shows the exact price that will go to MT5 (`POST /level`).
+  Dragging from the entry line creates a missing SL/TP, but never silently overwrites an existing one.
 - **Basis-aware drawing:** lines are placed at `price_MT5 × ratio`, where ratio = last chart close / MT5 mid
   (EMA-smoothed), so a level sits where it really is on the futures chart while labels show the real MT5 price.
   Above a configurable basis (default 3 %) no conversion is done and the toolbar says so.
